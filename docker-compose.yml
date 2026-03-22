@@ -1,0 +1,65 @@
+services:
+  ollama:
+    image: ollama/ollama
+    container_name: lard-ollama
+    ports:
+      - "11435:11434"  # distinct from rtw-ollama-agent (11434)
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - lard-net
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        ollama serve &
+        until ollama list >/dev/null 2>&1; do sleep 1; done
+        ollama pull mistral
+        ollama pull llama3.1:8b
+        wait
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list | grep -q mistral && ollama list | grep -q llama3.1"]
+      interval: 30s
+      timeout: 10s
+      retries: 30
+      start_period: 300s
+
+  sandbox:
+    build:
+      context: sandbox
+    container_name: lard-sandbox
+    volumes:
+      - ./orchestrator/workspace:/workspace
+    network_mode: "none"   # blocks outbound network inside sandbox; docker exec (used by orchestrator) is a daemon-side operation and is unaffected
+    restart: unless-stopped
+    command: ["sleep", "infinity"]
+
+  orchestrator:
+    build:
+      context: .
+      dockerfile: orchestrator/Dockerfile
+    container_name: lard-orchestrator
+    volumes:
+      - ./orchestrator/workspace:/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - OLLAMA_URL=http://lard-ollama:11434
+      - RED_MODEL=mistral
+      - BLUE_MODEL=llama3.1:8b
+      - SANDBOX_CONTAINER=lard-sandbox
+    networks:
+      - lard-net
+    group_add:
+      - "${DOCKER_GID}"  # docker group for socket access
+    depends_on:
+      ollama:
+        condition: service_healthy
+      sandbox:
+        condition: service_started
+    restart: "no"
+
+networks:
+  lard-net:
+    driver: bridge
+
+volumes:
+  ollama_data:
